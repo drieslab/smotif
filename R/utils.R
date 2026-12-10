@@ -1,42 +1,12 @@
-#' @importFrom data.table := .N .SD data.table is.data.table
-#'   setDT setkey setnames as.data.table rbindlist
+#' @importFrom data.table := .N data.table
 #' @keywords internal
 "_PACKAGE"
 
 # Declare names referenced by data.table NSE so that `R CMD check` does
-# not flag them as undefined globals. Each name appears in a `dt[i = ...,
-# j = ...]` expression somewhere in the package.
+# not flag them as undefined globals.
 utils::globalVariables(c(
-  ".N", ".SD", ".I",
   "cell_id", "cell_type", "region_id", "sample_id",
-  "source", "target", "distance",
-  "leiden_0.4", "leiden_0.8",
-  "z", "N", "cell_ID",
-  # motif backends
-  "ca", "cb", "cc", "c1", "c2", "c3",
-  "color", "color_tuple", "color_lo", "color_hi",
-  "color_min", "color_mid", "color_max",
-  "deg", "instance_id", "motif_id", "orbit_id",
-  "x_a", "x_c", "end_lo", "end_hi", "ac_key", "count",
-  # build_graph internals
-  "s", "t",
-  # catalog columns referenced via NSE in .cap_instances
-  "size", "canonical_iso_class",
-  ".",
-  # wedge / triangle vertex columns
-  "v1", "v2", "v3", "b",
-  # gene-association internals
-  "in_cells", "n_in", "n_out", "p", "p_adj_BH",
-  "log2FC", "z", "z_combined", "p_combined",
-  "all_in",
-  # compare_motifs internals
-  "total", "chi2", "df",
-  # size-4 backend internals
-  "w1", "w2", "w3", "w4", "d1", "d2", "d3", "d4",
-  "ds1", "ds2", "ds3", "ds4",
-  "e12", "e13", "e14", "e23", "e24", "e34",
-  "n_edges", "x_a", "x_c",
-  "x", "d", "c4"
+  "source", "target", "distance", "z", "N"
 ))
 
 #' Null-coalescing operator
@@ -78,15 +48,19 @@ utils::globalVariables(c(
   invisible(NULL)
 }
 
-# Internal: touch one Matrix symbol so `R CMD check` doesn't flag the
-# Imports entry as unused while sparse-matrix code lands in step 6.
-# Removed once `genes.R` references Matrix directly.
-.imports_touch <- function() {
-  Matrix::sparseMatrix(i = integer(), j = integer(),
-                       x = numeric(), dims = c(0L, 0L))
+# Evaluate `expr` with R's random number generator seeded at `seed`, then put
+# the generator back exactly as it was, so a seeded computation inside the
+# package never changes the random numbers its caller draws afterwards.
+.with_seed <- function(seed, expr) {
+  had_seed <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  old <- if (had_seed) get(".Random.seed", envir = globalenv())
+  on.exit({
+    if (had_seed) {
+      assign(".Random.seed", old, envir = globalenv())
+    } else {
+      rm(".Random.seed", envir = globalenv())
+    }
+  })
+  set.seed(seed)
+  expr
 }
-
-# data.table NSE columns used in enrichment2.R
-utils::globalVariables(c(
-  "observed", "expected", "sd_null", "p_enrich", "p_deplete", "p_adj", "z"
-))

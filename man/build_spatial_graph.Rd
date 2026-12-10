@@ -18,18 +18,20 @@ build_spatial_graph(
 }
 \arguments{
 \item{coords}{numeric matrix or \code{data.frame} with columns \verb{x, y} and
-optionally \code{z} (z is preserved on nodes but ignored by all
-connectivity rules in v0.1).}
+optionally \code{z} (z is preserved on nodes; the connectivity rules use \code{x}
+and \code{y} only).}
 
 \item{cell_types}{character vector aligned with rows of \code{coords}.}
 
-\item{sample_id}{character; recycled to length \code{nrow(coords)} if scalar.}
+\item{sample_id}{character; recycled to length \code{nrow(coords)} if scalar.
+Edges are built within each sample only.}
 
 \item{region_id}{optional character vector aligned with rows of \code{coords}.}
 
 \item{method}{one of \code{"knn"}, \code{"delaunay"}, \code{"radius"}.}
 
-\item{k}{integer; neighbors when \code{method = "knn"}.}
+\item{k}{integer; neighbors when \code{method = "knn"}. Every sample needs more
+than \code{k} cells.}
 
 \item{radius}{numeric; cutoff when \code{method = "radius"}.}
 
@@ -53,6 +55,10 @@ can exceed \code{k} (a cell may be in another's k-NN without the converse).
 }
 }
 \details{
+The rule is applied to each sample separately, so an edge never joins cells
+of different samples, whatever their coordinates: samples usually have
+their own coordinate systems, and neighbours across them mean nothing.
+
 Implementations rely on lightweight optional dependencies (\code{FNN}, \code{deldir},
 \code{dbscan}); install only the one(s) you need. An optional \code{max_distance}
 cap is applied after edge construction.

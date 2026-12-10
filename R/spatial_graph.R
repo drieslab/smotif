@@ -11,7 +11,7 @@
 #'     columns: `source`, `target` (character cell ids), `sample_id`. Optional:
 #'     `distance` (numeric). Edges are stored once with `source < target`.}
 #'   \item{`meta`}{a named list of build-time metadata
-#'     (`build_method`, `k`, `radius`, `max_distance`, `version`, …).}
+#'     (`build_method`, `k`, `radius`, `max_distance`, …).}
 #'   \item{cache}{an internal environment used by `as_igraph()` to memoize
 #'     the igraph view; not user-facing.}
 #' }
@@ -113,7 +113,7 @@ SpatialGraph <- function(nodes, edges, meta = list()) {
   if (nrow(edges)) data.table::setkey(edges, source, target)
 
   meta_full <- utils::modifyList(
-    list(build_method = "unknown", version = "0.1.0"),
+    list(build_method = "unknown"),
     meta
   )
 

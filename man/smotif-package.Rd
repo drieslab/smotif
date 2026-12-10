@@ -6,7 +6,7 @@
 \alias{smotif-package}
 \title{smotif: Spatial Multi-Cellular Motifs}
 \description{
-Discovery and statistical evaluation of recurrent multi-cellular motifs (size 2, 3, and 4) in spatial omics data. Provides a lightweight 'SpatialGraph' representation backed by parquet, enumeration over igraph, spatially-aware null models, motif-to-gene association, and cross-region or cross-sample comparison. Designed to be framework-agnostic so that the core can be folded into Giotto Suite later.
+Enrichment testing of recurrent multi-cellular motifs (cell-type-labelled connected subgraphs of size 2, 3 and 4) in spatial omics data. Provides a lightweight 'SpatialGraph' representation backed by parquet, exact motif classes, permutation nulls (label, stratified, and conditional on the pairwise composition), within-cell-type gene association, and sample-level comparison between groups. Sizes 2 and 3 run in pure R; size 4, the conditional null and instance retrieval use the 'smotifrs' Rust backend. Designed to be framework-agnostic so that the core can be called from Giotto Suite.
 }
 \author{
 \strong{Maintainer}: Ruben Dries \email{rdries@bu.edu}

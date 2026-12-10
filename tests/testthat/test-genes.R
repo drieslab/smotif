@@ -1,193 +1,177 @@
-# A SpatialGraph + expression fixture where one cell type ("T") strongly
-# co-expresses a known gene, so a T-T-T motif's "in" cells should pop out
-# on a target gene under the Wilcoxon test.
-fixture_expr <- function(N = 60L, n_genes = 30L, seed = 11L) {
-  set.seed(seed)
-  fx <- fixture_random(N = N, seed = seed)
-  sg <- build_spatial_graph(
-    coords = fx[, c("x", "y")], cell_types = fx$cell_type,
-    sample_id = fx$sample_id, cell_id = fx$cell_id,
-    method = "knn", k = 4L
-  )
-  # Pure-Poisson background, then add a strong hit for "T" cells in g1.
-  expr <- matrix(stats::rpois(N * n_genes, lambda = 0.5),
-                 nrow = n_genes, ncol = N)
-  rownames(expr) <- paste0("g", seq_len(n_genes))
-  colnames(expr) <- sg$nodes$cell_id
-  is_T <- sg$nodes$cell_type == "T"
-  expr["g1", is_T] <- expr["g1", is_T] +
-    stats::rpois(sum(is_T), lambda = 5)
-  list(sg = sg, expr = expr,
-       expr_sparse = Matrix::Matrix(expr, sparse = TRUE))
+# associate_genes() compares, within one cell type, the cells that take part
+# in a motif with those that do not. Its predecessor compared them with every
+# other cell of every type, so any cell type marker came out significant for
+# every motif containing that type. The first test below is the guard.
+
+skip_if_not_installed("smotifrs")
+
+# A kNN graph with random labels and an expression matrix in which genes
+# m_T1..m_T5 and m_B1..m_B5 are strong markers of T and B cells and the other
+# genes are noise. Nothing depends on position.
+.marker_fixture <- function(n = 1500L, n_noise = 40L, seed = 1L) {
+    set.seed(seed)
+    sg <- build_spatial_graph(cbind(x = runif(n), y = runif(n)),
+        cell_types = sample(c("T", "B", "M"), n, TRUE),
+        sample_id = "s1", method = "knn", k = 3L
+    )
+    ct <- sg$nodes$cell_type
+    genes <- c(paste0("m_T", 1:5), paste0("m_B", 1:5), paste0("noise", seq_len(n_noise)))
+    lambda <- matrix(0.4, nrow = length(genes), ncol = n, dimnames = list(genes, sg$nodes$cell_id))
+    lambda[1:5, ct == "T"] <- 6
+    lambda[6:10, ct == "B"] <- 6
+    counts <- matrix(stats::rpois(length(lambda), lambda), nrow = nrow(lambda), dimnames = dimnames(lambda))
+    list(sg = sg, expr = Matrix::Matrix(log1p(counts), sparse = TRUE))
 }
 
-test_that("associate_genes(wilcoxon): output schema, finite stats, BH adjustment", {
-  fx <- fixture_expr()
-  m <- find_motifs(fx$sg, size = 3L)
-  res <- associate_genes(m, fx$expr, fx$sg, method = "wilcoxon",
-                         min_cells = 8L, min_in_expressed = 1L)
-  expect_s3_class(res, "data.table")
-  expect_setequal(
-    colnames(res),
-    c("motif_id", "orbit_id", "gene", "n_in", "n_out", "n_in_expressed",
-      "mean_in", "mean_out", "log2FC", "U", "z", "p", "p_adj_BH")
-  )
-  expect_true(all(is.finite(res$z)))
-  expect_true(all(res$p >= 0 & res$p <= 1))
-  expect_true(all(res$p_adj_BH >= res$p))
+.instances <- function(sg, ids, size = 3L) {
+    motif_instances(sg, ids, size = size, max_per_class = Inf)
+}
+
+test_that("cell type markers are not hits when labels are random", {
+    fx <- .marker_fixture()
+    ids <- c("size3_open_T-B-B", "size3_open_B-T-T", "size3_closed_B-B-T", "size3_open_T-B-M")
+    res <- associate_genes(.instances(fx$sg, ids), fx$expr, fx$sg)
+    expect_gt(nrow(res), 300)
+    # no adjusted hits at all, and in particular none of the markers
+    expect_equal(sum(res$p_adj < 0.05), 0L)
+    markers <- res[grepl("^m_", res$gene), ]
+    expect_gt(nrow(markers), 30)
+    expect_gt(min(markers$p), 1e-3)
+    # the raw p-values behave like null p-values
+    expect_gt(mean(res$p < 0.05), 0.02)
+    expect_lt(mean(res$p < 0.05), 0.08)
+
+    # the old comparison, for contrast: T cells in the motif against all other
+    # cells separates on every T marker
+    inst <- .instances(fx$sg, "size3_open_T-B-B")
+    t_in <- unique(inst$cell_id[fx$sg$nodes$cell_type[match(inst$cell_id, fx$sg$nodes$cell_id)] == "T"])
+    in_col <- colnames(fx$expr) %in% t_in
+    old_p <- stats::t.test(fx$expr["m_T1", in_col], fx$expr["m_T1", !in_col])$p.value
+    expect_lt(old_p, 1e-50)
 })
 
-test_that("the top-count motif gets at least one tested gene", {
-  fx <- fixture_expr()
-  m <- find_motifs(fx$sg, size = 3L)
-  top <- m$catalog[which.max(m$catalog$count), motif_id]
-  res <- associate_genes(m, fx$expr, fx$sg, method = "wilcoxon",
-                         min_cells = 5L, min_in_expressed = 1L)
-  expect_gte(sum(res$motif_id == top), 1L)
+test_that("a planted within-type effect is found, for the right type only", {
+    fx <- .marker_fixture(seed = 2L)
+    sg <- fx$sg
+    id <- "size3_open_T-B-B"
+    inst <- .instances(sg, id)
+    type_of <- stats::setNames(sg$nodes$cell_type, sg$nodes$cell_id)
+    t_in <- unique(inst$cell_id[type_of[inst$cell_id] == "T"])
+    # T cells at the centre of a T-B-B wedge switch on "noise1"
+    expr <- as.matrix(fx$expr)
+    expr["noise1", t_in] <- expr["noise1", t_in] + 0.8
+    expr <- Matrix::Matrix(expr, sparse = TRUE)
+
+    res <- associate_genes(inst, expr, sg)
+    expect_setequal(unique(res$cell_type), c("T", "B"))
+    top <- res[1, ]
+    expect_identical(top$gene, "noise1")
+    expect_identical(top$cell_type, "T")
+    expect_gt(top$diff, 0.5)
+    expect_lt(top$p_adj, 1e-6)
+    expect_equal(sum(res$p_adj < 0.05), 1L)
+    expect_equal(top$n_in, length(t_in))
+    expect_equal(top$n_in + top$n_out, sum(type_of == "T"))
 })
 
-test_that("synthetic spike-in: g1 enriched in T-T-T motifs (z > 0, ranks high)", {
-  fx <- fixture_expr(N = 80L, seed = 5L)
-  m <- find_motifs(fx$sg, size = 3L)
-  res <- associate_genes(m, fx$expr, fx$sg, method = "wilcoxon",
-                         min_cells = 5L, min_in_expressed = 1L)
-  # Find a T-only motif among the catalog (closed or open) with the most
-  # cells, then check that g1 is among the lowest-p genes for it.
-  ttt <- res[grepl("_T-T-T$|_T-T_T$", motif_id)]
-  if (!nrow(ttt)) skip("no T-only size-3 motif present in this draw")
-  best_t <- ttt[which.min(p)]
-  expect_equal(best_t$gene, "g1")
-  expect_gt(best_t$z, 0)
+test_that("statistics match stats::t.test and the documented columns", {
+    fx <- .marker_fixture(n = 600L, seed = 3L)
+    id <- "size3_open_B-T-T"
+    inst <- .instances(fx$sg, id)
+    res <- associate_genes(inst, fx$expr, fx$sg)
+    expect_identical(
+        names(res),
+        c(
+            "motif_id", "cell_type", "gene", "n_in", "n_out", "mean_in", "mean_out",
+            "diff", "t", "df", "log10_p", "p", "p_adj"
+        )
+    )
+    expect_false(is.unsorted(res$log10_p))
+    type_of <- stats::setNames(fx$sg$nodes$cell_type, fx$sg$nodes$cell_id)
+    for (i in c(1L, 7L, nrow(res))) {
+        row <- res[i, ]
+        of_type <- names(type_of)[type_of == row$cell_type]
+        inside <- of_type %in% inst$cell_id
+        ref <- stats::t.test(fx$expr[row$gene, of_type[inside]], fx$expr[row$gene, of_type[!inside]])
+        expect_equal(row$t, unname(ref$statistic))
+        expect_equal(row$df, unname(ref$parameter))
+        expect_equal(row$p, ref$p.value)
+        expect_equal(row$n_in, sum(inside))
+    }
+    # BH is across the whole table, not per motif
+    two <- associate_genes(.instances(fx$sg, c(id, "size3_open_T-B-B")), fx$expr, fx$sg)
+    expect_gt(length(unique(two$motif_id)), 1L)
+    expect_equal(two$p_adj, stats::p.adjust(two$p, "BH"))
 })
 
-test_that("min_cells filter excludes small motifs", {
-  fx <- fixture_expr(N = 30L, seed = 21L)
-  m <- find_motifs(fx$sg, size = 3L)
-  big_min <- 100L  # higher than any motif's cell count
-  res <- associate_genes(m, fx$expr, fx$sg, method = "wilcoxon",
-                         min_cells = big_min)
-  expect_equal(nrow(res), 0L)
+test_that("sparse and dense input agree, and sparse input is never densified", {
+    fx <- .marker_fixture(n = 600L, seed = 4L)
+    inst <- .instances(fx$sg, "size3_open_B-T-T")
+    sparse <- associate_genes(inst, fx$expr, fx$sg)
+    dense <- associate_genes(inst, as.matrix(fx$expr), fx$sg)
+    expect_equal(sparse, dense)
+    # a matrix that could not be held dense: 200k genes x 600 cells is 960 MB
+    # as doubles; the call has to stay well under that
+    big <- Matrix::sparseMatrix(
+        i = sample(2e5, 3e4, TRUE), j = sample(600, 3e4, TRUE), x = 1,
+        dims = c(2e5, 600),
+        dimnames = list(paste0("g", seq_len(2e5)), fx$sg$nodes$cell_id)
+    )
+    mb_col <- which(colnames(gc()) == "max used") + 1L
+    before <- sum(gc(reset = TRUE)[, mb_col])
+    res <- associate_genes(inst, big, fx$sg, min_expressed = 5L)
+    expect_lt(sum(gc()[, mb_col]) - before, 300)
 })
 
-test_that("by = 'orbit' yields one row per (motif, orbit_id, gene)", {
-  fx <- fixture_expr(N = 60L, seed = 3L)
-  m <- find_motifs(fx$sg, size = 3L)
-  res_motif <- associate_genes(m, fx$expr, fx$sg, by = "motif",
-                                min_cells = 6L, min_in_expressed = 1L)
-  res_orbit <- associate_genes(m, fx$expr, fx$sg, by = "orbit",
-                                min_cells = 6L, min_in_expressed = 1L)
-  expect_true(all(is.na(res_motif$orbit_id)))
-  expect_false(all(is.na(res_orbit$orbit_id)))
-  # Orbit-level testing should produce at least as many rows as motif-level
-  # for any motif that has > 1 orbit.
-  by_motif <- res_motif[, .(n = .N), by = motif_id]
-  by_orbit <- res_orbit[, .(n = .N), by = motif_id]
-  joined <- merge(by_motif, by_orbit, by = "motif_id",
-                  suffixes = c("_motif", "_orbit"))
-  expect_true(all(joined$n_orbit >= joined$n_motif))
+test_that("extreme p-values do not underflow to zero", {
+    fx <- .marker_fixture(n = 3000L, seed = 5L)
+    inst <- .instances(fx$sg, "size3_open_T-B-B")
+    type_of <- stats::setNames(fx$sg$nodes$cell_type, fx$sg$nodes$cell_id)
+    t_in <- unique(inst$cell_id[type_of[inst$cell_id] == "T"])
+    expr <- as.matrix(fx$expr)
+    expr["noise1", ] <- stats::rnorm(ncol(expr), sd = 0.01)
+    expr["noise1", t_in] <- expr["noise1", t_in] + 100
+    res <- associate_genes(inst, expr, fx$sg)
+    top <- res[1, ]
+    expect_identical(top$gene, "noise1")
+    expect_lt(top$log10_p, -320)
+    expect_true(is.finite(top$log10_p))
+    expect_identical(top$p, .Machine$double.xmin)
+    expect_gt(top$p_adj, 0)
 })
 
-test_that("module_score: schema check + module names round-trip into 'gene' column", {
-  fx <- fixture_expr(N = 60L, seed = 8L)
-  m <- find_motifs(fx$sg, size = 3L)
-  modules <- list(
-    spike   = c("g1"),
-    random5 = paste0("g", 2:6)
-  )
-  res <- associate_genes(m, fx$expr, fx$sg, method = "module_score",
-                         modules = modules, min_cells = 6L)
-  expect_s3_class(res, "data.table")
-  expect_true(all(res$gene %in% c("spike", "random5")))
-  expect_true(all(is.finite(res$z)))
+test_that("group size and detection thresholds are applied", {
+    fx <- .marker_fixture(n = 600L, seed = 6L)
+    inst <- .instances(fx$sg, "size3_open_B-T-T")
+    res <- associate_genes(inst, fx$expr, fx$sg, min_cells = 20L)
+    expect_true(all(res$n_in >= 20 & res$n_out >= 20))
+    expect_equal(nrow(associate_genes(inst, fx$expr, fx$sg, min_cells = 1e4L)), 0L)
+    expect_named(
+        associate_genes(inst, fx$expr, fx$sg, min_cells = 1e4L),
+        names(res)
+    )
+    # a gene detected in 4 T cells is tested only when min_expressed allows
+    expr <- as.matrix(fx$expr)
+    t_cells <- fx$sg$nodes$cell_id[fx$sg$nodes$cell_type == "T"]
+    expr["noise2", ] <- 0
+    expr["noise2", t_cells[1:4]] <- 1
+    strict <- associate_genes(inst, expr, fx$sg)
+    lax <- associate_genes(inst, expr, fx$sg, min_expressed = 4L)
+    expect_false("noise2" %in% strict$gene[strict$cell_type == "T"])
+    expect_true("noise2" %in% lax$gene[lax$cell_type == "T"])
+    expect_error(associate_genes(inst, fx$expr, fx$sg, min_cells = 1L), "at least 2")
 })
 
-test_that("sparse and dense expression give identical Wilcoxon results", {
-  fx <- fixture_expr(N = 50L, seed = 17L)
-  m <- find_motifs(fx$sg, size = 3L)
-  r_dense  <- associate_genes(m, fx$expr,        fx$sg, min_cells = 5L,
-                               min_in_expressed = 1L)
-  r_sparse <- associate_genes(m, fx$expr_sparse, fx$sg, min_cells = 5L,
-                               min_in_expressed = 1L)
-  data.table::setkey(r_dense,  motif_id, orbit_id, gene)
-  data.table::setkey(r_sparse, motif_id, orbit_id, gene)
-  expect_equal(r_dense$U, r_sparse$U)
-  expect_equal(r_dense$p, r_sparse$p)
-})
-
-test_that("per_sample mode produces the meta-analysis schema", {
-  fx <- fixture_multi_sample()
-  m <- find_motifs(fx$sg, size = 3L)
-  res <- associate_genes(
-    m, fx$expr, fx$sg, method = "wilcoxon",
-    min_cells = 5L, min_in_expressed = 1L,
-    pooling = "per_sample"
-  )
-  expect_s3_class(res, "data.table")
-  expect_setequal(
-    colnames(res),
-    c("motif_id", "orbit_id", "gene", "n_samples_tested",
-      "n_in_total", "n_out_total", "mean_log2FC", "sd_log2FC",
-      "z_combined", "p_combined", "p_adj_BH")
-  )
-  expect_true(all(res$p_combined >= 0 & res$p_combined <= 1))
-  expect_true(all(is.finite(res$z_combined)))
-  expect_true(all(res$n_samples_tested >= 1L))
-  expect_true(all(res$p_adj_BH >= res$p_combined))
-})
-
-test_that("reproducible gene g1 has lower sd_log2FC than heterogeneous g2", {
-  fx <- fixture_multi_sample()
-  m <- find_motifs(fx$sg, size = 3L)
-  res <- associate_genes(
-    m, fx$expr, fx$sg, method = "wilcoxon",
-    min_cells = 5L, min_in_expressed = 1L,
-    pooling = "per_sample"
-  )
-  # Restrict to T-only motifs where the spike-ins live (largest "in" set).
-  ttt <- res[grepl("_T-T-T$|_T-T_T$", motif_id) &
-             n_samples_tested >= 2L]
-  if (!nrow(ttt[gene == "g1"]) || !nrow(ttt[gene == "g2"])) {
-    skip("not enough T-only motifs sampled across multiple samples")
-  }
-  best_g1 <- ttt[gene == "g1"][which.min(p_combined)]
-  best_g2 <- ttt[gene == "g2"][which.min(p_combined)]
-  # Both should be nominally enriched (positive z_combined).
-  expect_gt(best_g1$z_combined, 0)
-  expect_gt(best_g2$z_combined, 0)
-  # The reproducible gene should have a smaller spread of log2FCs.
-  expect_lt(best_g1$sd_log2FC, best_g2$sd_log2FC)
-})
-
-test_that("per_sample on a single-sample sg falls back to pooled with a warning", {
-  fx <- fixture_random(N = 30L)
-  sg <- build_spatial_graph(
-    fx[, c("x", "y")], fx$cell_type, fx$sample_id,
-    cell_id = fx$cell_id, method = "knn", k = 3L
-  )
-  expr <- matrix(stats::rpois(30L * 10L, 1), nrow = 10L)
-  rownames(expr) <- paste0("g", 1:10)
-  colnames(expr) <- sg$nodes$cell_id
-  m <- find_motifs(sg, size = 3L)
-  expect_warning(
-    res <- associate_genes(m, expr, sg, method = "wilcoxon",
-                           pooling = "per_sample",
-                           min_cells = 5L, min_in_expressed = 1L),
-    "falls back to 'pooled'"
-  )
-  # Schema should match the pooled output, not the per-sample output.
-  expect_true("z" %in% colnames(res))
-  expect_true("p" %in% colnames(res))
-  expect_false("z_combined" %in% colnames(res))
-})
-
-test_that("argument validation: errors on bad inputs", {
-  fx <- fixture_expr(N = 20L, seed = 4L)
-  m <- find_motifs(fx$sg, size = 3L)
-  expect_error(associate_genes(m, "not a matrix", fx$sg), "matrix")
-  bad <- fx$expr; rownames(bad) <- NULL
-  expect_error(associate_genes(m, bad, fx$sg), "row names")
-  expect_error(
-    associate_genes(m, fx$expr, fx$sg, method = "module_score"),
-    "modules"
-  )
+test_that("a capped instance table is refused", {
+    fx <- .marker_fixture(n = 600L, seed = 7L)
+    capped <- motif_instances(fx$sg, "size3_open_B-T-T", size = 3L, max_per_class = 20)
+    expect_error(
+        associate_genes(capped, fx$expr, fx$sg),
+        "only a sample of the instances of size3_open_B-T-T"
+    )
+    expect_error(associate_genes(data.frame(a = 1), fx$expr, fx$sg), "motif_instances")
+    expect_error(
+        associate_genes(.instances(fx$sg, "size3_open_B-T-T"), unname(as.matrix(fx$expr)), fx$sg),
+        "row names"
+    )
 })

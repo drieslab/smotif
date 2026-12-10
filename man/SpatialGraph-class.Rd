@@ -15,7 +15,7 @@ through.}
 columns: \code{source}, \code{target} (character cell ids), \code{sample_id}. Optional:
 \code{distance} (numeric). Edges are stored once with \code{source < target}.}
 \item{\code{meta}}{a named list of build-time metadata
-(\code{build_method}, \code{k}, \code{radius}, \code{max_distance}, \code{version}, …).}
+(\code{build_method}, \code{k}, \code{radius}, \code{max_distance}, …).}
 \item{cache}{an internal environment used by \code{as_igraph()} to memoize
 the igraph view; not user-facing.}
 }
