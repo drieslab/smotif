@@ -1,8 +1,8 @@
 # `motif_enrichment()` has two backends that must not drift apart. The Rust
 # path derives canonical colored forms from each topology's automorphism group;
 # the pure-R path hard-codes the same forms for the two size-3 topologies. The
-# cross-backend test is what keeps those two descriptions of the same thing in
-# agreement -- it is the reason the R path is worth having at all.
+# tests here pin the observed counts and the result contract together; the
+# null statistics are compared in test-nulls.R.
 
 .sg <- function(n = 200, k = 5, types = c("T", "B", "M"), seed = 3) {
     set.seed(seed)
@@ -13,7 +13,7 @@
     )
 }
 
-test_that("the two backends agree exactly at sizes 2 and 3", {
+test_that("the two backends agree exactly on observed counts at sizes 2 and 3", {
     skip_if_not_installed("smotifrs")
     sg <- .sg()
     for (sz in 2:3) {
@@ -93,21 +93,58 @@ test_that("a bad anchor is reported rather than silently dropped", {
     )
 })
 
-test_that("stratifying needs a column that exists", {
-    sg <- .sg(n = 60)
-    expect_error(
-        motif_enrichment(sg, size = 3L, backend = "r", null = "stratified"),
-        "region_id"
-    )
-    expect_error(
-        motif_enrichment(sg, size = 3L, backend = "r", strata_column = "nope"),
-        "not found"
-    )
-})
-
 test_that("results are reproducible for a given seed", {
     sg <- .sg(n = 100)
     a <- motif_enrichment(sg, size = 3L, n_perm = 40L, seed = 5L, backend = "r")
     b <- motif_enrichment(sg, size = 3L, n_perm = 40L, seed = 5L, backend = "r")
-    expect_equal(a$expected, b$expected)
+    d <- motif_enrichment(sg, size = 3L, n_perm = 40L, seed = 6L, backend = "r")
+    expect_identical(a, b)
+    expect_false(identical(a$expected, d$expected))
+})
+
+test_that("a seeded run leaves the caller's random stream untouched", {
+    sg <- .sg(n = 100)
+    for (bk in c("r", "rust")) {
+        if (bk == "rust") skip_if_not_installed("smotifrs")
+        set.seed(42)
+        before <- .Random.seed
+        motif_enrichment(sg, size = 3L, n_perm = 20L, seed = 1L, backend = bk)
+        expect_identical(.Random.seed, before, info = bk)
+    }
+    # ...also when the session has no seed yet
+    rm(".Random.seed", envir = globalenv())
+    motif_enrichment(sg, size = 2L, n_perm = 5L, seed = 1L, backend = "r")
+    expect_false(exists(".Random.seed", envir = globalenv(), inherits = FALSE))
+})
+
+test_that("arguments the pure-R backend cannot honour are refused", {
+    sg <- .sg(n = 60)
+    expect_error(
+        motif_enrichment(sg, size = 3L, backend = "r", cond_temp = 2),
+        "takes no further arguments; got: cond_temp"
+    )
+    expect_error(motif_enrichment(sg, size = 3L, n_perm = 0L), "positive integer")
+})
+
+test_that("the pure-R enumeration matches a brute-force count", {
+    # every 3-subset of a small graph, classified by its number of edges
+    set.seed(12)
+    n <- 25L
+    adj <- matrix(FALSE, n, n)
+    adj[upper.tri(adj)] <- runif(n * (n - 1) / 2) < 0.2
+    adj <- adj | t(adj)
+    el <- which(adj & upper.tri(adj), arr.ind = TRUE)
+    trip <- utils::combn(n, 3L)
+    n_edges <- adj[cbind(trip[1, ], trip[2, ])] + adj[cbind(trip[1, ], trip[3, ])] +
+        adj[cbind(trip[2, ], trip[3, ])]
+    inst <- .enum_size3(.simple_edges(el[, 1], el[, 2], n), n)
+    expect_equal(ncol(inst$tri), sum(n_edges == 3))
+    expect_equal(length(inst$w_center), sum(n_edges == 2))
+    # triangles are distinct node sets, wedges are centre + two non-adjacent ends
+    expect_equal(anyDuplicated(apply(inst$tri, 2, function(v) paste(sort(v), collapse = " "))), 0L)
+    expect_true(all(adj[cbind(inst$w_center, inst$w_e1)] & adj[cbind(inst$w_center, inst$w_e2)]))
+    expect_false(any(adj[cbind(inst$w_e1, inst$w_e2)]))
+    # duplicate, reversed and self edges are ignored
+    messy <- .simple_edges(c(el[, 1], el[, 2], 1L), c(el[, 2], el[, 1], 1L), n)
+    expect_equal(length(messy$a), nrow(el))
 })

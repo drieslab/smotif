@@ -2,93 +2,86 @@
 % Please edit documentation in R/genes.R
 \name{associate_genes}
 \alias{associate_genes}
-\title{Associate genes (or gene-set scores) with motifs or motif orbits}
+\title{Genes associated with taking part in a motif}
 \usage{
 associate_genes(
-  motifs,
+  instances,
   expression,
   sg,
-  by = c("motif", "orbit"),
-  method = c("wilcoxon", "module_score"),
-  modules = NULL,
   min_cells = 10L,
-  min_in_expressed = 3L,
-  pooling = c("pooled", "per_sample")
+  min_expressed = 10L
 )
 }
 \arguments{
-\item{motifs}{a \code{Motifs} object from \code{\link[=find_motifs]{find_motifs()}}.}
+\item{instances}{the result of \code{\link[=motif_instances]{motif_instances()}}: a table with columns
+\code{motif_id} and \code{cell_id}. It must hold \emph{every} instance of the classes of
+interest, so call \code{motif_instances(..., max_per_class = Inf)}; a capped
+result is refused, because cells of the instances left out would be
+counted as not taking part.}
 
-\item{expression}{matrix or \code{Matrix::dgCMatrix}, genes × cells, with
-row names (genes) and column names (cell ids matching \code{sg}).}
+\item{expression}{normalised expression, genes x cells, as a matrix or a
+sparse \code{Matrix}, with gene names as row names and cell ids as column
+names. Cells of \code{sg} without a column are left out of both groups.}
 
-\item{sg}{the \code{SpatialGraph} \code{motifs} was computed from.}
+\item{sg}{the \code{\link[=SpatialGraph]{SpatialGraph()}} the instances came from; supplies each
+cell's type.}
 
-\item{by}{\code{"motif"} (one test per motif) or \code{"orbit"} (one test per
-motif × orbit_id combination).}
+\item{min_cells}{smallest number of cells either group may have (at least
+2).}
 
-\item{method}{\code{"wilcoxon"} or \code{"module_score"}.}
-
-\item{modules}{named list of gene sets; required when
-\code{method = "module_score"}.}
-
-\item{min_cells}{motifs/orbits with fewer than this many unique cells
-in the "in" set are skipped (per-sample under \code{pooling = "per_sample"}).}
-
-\item{min_in_expressed}{for \code{method = "wilcoxon"}, only test genes
-expressed in at least this many "in" cells.}
-
-\item{pooling}{\code{"pooled"} (default) or \code{"per_sample"}. See "Details".}
+\item{min_expressed}{smallest number of cells of the type, over both
+groups, in which a gene must be detected.}
 }
 \value{
-a \code{data.table}. Columns under \code{pooling = "pooled"}:
-\verb{motif_id, orbit_id, gene, n_in, n_out, n_in_expressed, mean_in, mean_out, log2FC, U, z, p, p_adj_BH}. Under
-\code{pooling = "per_sample"}: \verb{motif_id, orbit_id, gene, n_samples_tested, n_in_total, n_out_total, mean_log2FC, sd_log2FC, z_combined, p_combined, p_adj_BH}.
+a \code{data.table}, one row per (motif class, cell type, gene) tested:
+\code{motif_id}, \code{cell_type}, \code{gene}, \code{n_in}, \code{n_out} (cells of the type in
+and not in the motif), \code{mean_in}, \code{mean_out}, \code{diff} (\code{mean_in - mean_out}), \code{t}, \code{df}, \code{log10_p}, \code{p} and \code{p_adj}, ordered by \code{log10_p}.
 }
 \description{
-For each motif (or motif × orbit), test whether genes are differentially
-expressed between cells participating in that motif/orbit ("in") and
-the rest of the dataset ("out"). Two methods are supported:
+For a motif class and each cell type in it, compares the cells of that type
+that take part in at least one instance of the class with the cells of the
+\emph{same type} that take part in none. One test per (motif class, cell type,
+gene).
 }
-\details{
-\itemize{
-\item \code{"wilcoxon"}: rank-sum test per gene with tie correction. The
-full per-cell rank matrix is computed once and reused across motifs.
-Genes are filtered by \code{min_in_expressed} (number of "in" cells with
-non-zero expression).
-\item \code{"module_score"}: per-cell scores are computed as the mean of
-row-standardized (z-scored) expression over each gene set, then
-compared between motif and background using the same rank-sum
-framework.
+\section{Test}{
+
+Welch's two-sample t-test on the expression values as supplied, which
+should be normalised (log-normalised counts, for example). Group sums and
+sums of squares are taken on the matrix as it is, so a sparse matrix stays
+sparse. A gene is tested for a cell type when it is detected (non-zero) in
+at least \code{min_expressed} cells of that type, and a comparison is made when
+both groups have at least \code{min_cells} cells; a gene with no variance in
+either group has no test statistic and is left out.
+
+p-values are computed on the log scale and reported twice: \code{log10_p} is
+exact however small, and \code{p} is the same number floored at the smallest
+positive double (\code{.Machine$double.xmin}, about 2.2e-308) so that it is
+never 0. \code{p_adj} is the Benjamini-Hochberg adjustment of \code{p} across every
+test in the returned table, not within a motif.
 }
 
-Two pooling modes are supported:
-\itemize{
-\item \code{pooling = "pooled"} (default): all cells across all samples
-contribute to a single in/out test per motif. Fastest; appropriate
-for single-sample data or when sample-level heterogeneity is not
-of interest.
-\item \code{pooling = "per_sample"}: each sample is tested independently
-and per-sample statistics are combined via a Stouffer-weighted Z
-meta-analysis (weights \verb{= sqrt(n_in)} per sample). The output
-reports \code{n_samples_tested}, \code{mean_log2FC} and \code{sd_log2FC} so
-between-sample heterogeneity is visible: a gene with a large
-\code{z_combined} and a tiny \code{sd_log2FC} reproduces across samples; a
-gene with a large \code{z_combined} and large \code{sd_log2FC} is being
-driven by one sample.
+\section{What the test does not account for}{
+
+Cells are treated as independent observations. Expression is spatially
+autocorrelated in real tissue and motif instances cluster, so a gene whose
+expression varies across the tissue for reasons unrelated to the motif can
+still come out significant; the test removes cell type as an explanation,
+not location. With several samples in one graph it does not separate
+samples either: run it per sample (see \code{\link[=subset_sample]{subset_sample()}}) and look for
+effects that repeat.
 }
-}
+
 \examples{
+\dontshow{if (requireNamespace("smotifrs", quietly = TRUE)) withAutoprint(\{ # examplesIf}
 set.seed(1)
-coords <- cbind(x = runif(60), y = runif(60))
-types  <- sample(c("T", "B"), 60, TRUE)
-sg <- build_spatial_graph(coords, types, "s1", method = "knn", k = 4L)
-m  <- find_motifs(sg, size = 3L)
-expr <- Matrix::Matrix(
-  matrix(stats::rpois(60 * 50, 1), nrow = 50),
-  sparse = TRUE
+sg <- build_spatial_graph(cbind(x = runif(300), y = runif(300)),
+  cell_types = sample(c("T", "B"), 300, TRUE),
+  sample_id = "s1", method = "knn", k = 3
 )
-rownames(expr) <- paste0("g", 1:50)
-colnames(expr) <- sg$nodes$cell_id
-associate_genes(m, expr, sg, min_cells = 8L)[1:5]
+expr <- Matrix::Matrix(matrix(rpois(20 * 300, 1), nrow = 20), sparse = TRUE)
+dimnames(expr) <- list(paste0("g", 1:20), sg$nodes$cell_id)
+inst <- motif_instances(sg, "size3_closed_B-T-T", size = 3L,
+  max_per_class = Inf)
+associate_genes(inst, log1p(expr), sg)
+\dontshow{\}) # examplesIf}
 }

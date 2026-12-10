@@ -74,4 +74,62 @@ test_that("build_spatial_graph errors on missing required arguments", {
                        method = "radius"),
     "requires a non-null `radius`"
   )
+  skip_if_not_installed("FNN")
+  expect_error(
+    build_spatial_graph(fx[, c("x","y")], fx$cell_type, "s1",
+                       method = "knn", k = 10L),
+    "more than k = 10 cells per sample"
+  )
+})
+
+test_that("edges never cross samples, whatever the coordinates", {
+  skip_if_not_installed("FNN")
+  # two samples laid on top of each other: every cell's nearest neighbours in
+  # the plane are mostly cells of the other sample
+  set.seed(3)
+  n <- 40L
+  xy <- cbind(x = runif(2 * n), y = runif(2 * n))
+  sid <- rep(c("s1", "s2"), times = n)
+  types <- sample(c("T", "B"), 2 * n, TRUE)
+  ids <- paste0("c", seq_len(2 * n))
+  for (method in c("knn", "radius", "delaunay")) {
+    skip_if_not_installed(c(knn = "FNN", radius = "dbscan", delaunay = "deldir")[[method]])
+    sg <- build_spatial_graph(xy, types, sid,
+      cell_id = ids, method = method, k = 4L, radius = 0.2
+    )
+    s_of <- stats::setNames(sid, ids)
+    expect_gt(nrow(sg$edges), 0L)
+    expect_true(all(s_of[sg$edges$source] == s_of[sg$edges$target]), info = method)
+    expect_identical(sg$edges$sample_id, unname(s_of[sg$edges$source]), info = method)
+
+    # each sample's edges are exactly what that sample gives on its own
+    for (s in c("s1", "s2")) {
+      rows <- sid == s
+      alone <- build_spatial_graph(xy[rows, ], types[rows], s,
+        cell_id = ids[rows], method = method, k = 4L, radius = 0.2
+      )
+      together <- sg$edges[sg$edges$sample_id == s, ]
+      expect_identical(
+        paste(together$source, together$target),
+        paste(alone$edges$source, alone$edges$target),
+        info = paste(method, s)
+      )
+      expect_equal(together$distance, alone$edges$distance, info = paste(method, s))
+    }
+  }
+})
+
+test_that("a sample too small for k is named in the error", {
+  skip_if_not_installed("FNN")
+  xy <- cbind(x = runif(12), y = runif(12))
+  expect_error(
+    build_spatial_graph(xy, rep("T", 12), rep(c("big", "tiny"), c(9, 3)),
+      method = "knn", k = 4L
+    ),
+    "sample 'tiny' has 3"
+  )
+  expect_error(
+    build_spatial_graph(xy, rep("T", 12), c(NA, rep("s", 11)), method = "knn", k = 2L),
+    "sample_id may not contain NA"
+  )
 })

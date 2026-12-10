@@ -10,18 +10,24 @@
 #'   \item `"radius"`: edges between every pair within `radius` of each other.
 #' }
 #'
+#' The rule is applied to each sample separately, so an edge never joins cells
+#' of different samples, whatever their coordinates: samples usually have
+#' their own coordinate systems, and neighbours across them mean nothing.
+#'
 #' Implementations rely on lightweight optional dependencies (`FNN`, `deldir`,
 #' `dbscan`); install only the one(s) you need. An optional `max_distance`
 #' cap is applied after edge construction.
 #'
 #' @param coords numeric matrix or `data.frame` with columns `x, y` and
-#'   optionally `z` (z is preserved on nodes but ignored by all
-#'   connectivity rules in v0.1).
+#'   optionally `z` (z is preserved on nodes; the connectivity rules use `x`
+#'   and `y` only).
 #' @param cell_types character vector aligned with rows of `coords`.
 #' @param sample_id character; recycled to length `nrow(coords)` if scalar.
+#'   Edges are built within each sample only.
 #' @param region_id optional character vector aligned with rows of `coords`.
 #' @param method one of `"knn"`, `"delaunay"`, `"radius"`.
-#' @param k integer; neighbors when `method = "knn"`.
+#' @param k integer; neighbors when `method = "knn"`. Every sample needs more
+#'   than `k` cells.
 #' @param radius numeric; cutoff when `method = "radius"`.
 #' @param max_distance optional numeric cap applied after edge construction.
 #' @param cell_id optional character vector of cell ids; if missing, ids
@@ -62,17 +68,25 @@ build_spatial_graph <- function(coords,
   }
   cell_id <- as.character(cell_id)
 
-  edges_idx <- switch(
-    method,
-    knn      = .edges_knn(coords[, c("x", "y"), drop = FALSE], k),
-    radius   = {
-      if (is.null(radius)) {
-        stop("method = 'radius' requires a non-null `radius`", call. = FALSE)
-      }
-      .edges_radius(coords[, c("x", "y"), drop = FALSE], radius)
-    },
-    delaunay = .edges_delaunay(coords[, c("x", "y"), drop = FALSE])
-  )
+  if (method == "radius" && is.null(radius)) {
+    stop("method = 'radius' requires a non-null `radius`", call. = FALSE)
+  }
+  sample_id <- as.character(sample_id)
+  if (anyNA(sample_id)) stop("sample_id may not contain NA", call. = FALSE)
+
+  # One sample at a time: the rule only ever sees the cells of one sample, so
+  # no edge can cross samples.
+  xy <- coords[, c("x", "y"), drop = FALSE]
+  per_sample <- lapply(split(seq_len(N), sample_id), function(rows) {
+    e <- switch(method,
+      knn      = .edges_knn(xy[rows, , drop = FALSE], k, sample_id[rows[1L]]),
+      radius   = .edges_radius(xy[rows, , drop = FALSE], radius),
+      delaunay = .edges_delaunay(xy[rows, , drop = FALSE])
+    )
+    list(source = rows[e$source], target = rows[e$target],
+         distance = e$distance)
+  })
+  edges_idx <- data.table::rbindlist(per_sample)
 
   edges <- data.table::data.table(
     source    = cell_id[edges_idx$source],
@@ -139,7 +153,8 @@ build_spatial_graph <- function(coords,
 # ---- internal: connectivity rules ------------------------------------------
 
 # Each .edges_* helper returns a list with integer source/target column
-# vectors (1-based row indices into coords) and a numeric `distance` vector.
+# vectors (1-based row indices into the xy it was given, i.e. into one
+# sample) and a numeric `distance` vector.
 # Endpoints are canonicalized (source < target) and deduplicated here so
 # the SpatialGraph constructor does not have to redo that work.
 
@@ -160,11 +175,13 @@ build_spatial_graph <- function(coords,
   list(source = dt$s, target = dt$t, distance = dt$distance)
 }
 
-.edges_knn <- function(xy, k) {
+.edges_knn <- function(xy, k, sample) {
   .require_suggest("FNN", "method = 'knn'")
   if (nrow(xy) <= k) {
-    stop("nrow(coords) must be greater than k for method = 'knn'",
-         call. = FALSE)
+    stop(sprintf(
+      "method = 'knn' needs more than k = %d cells per sample; sample '%s' has %d",
+      as.integer(k), sample, nrow(xy)
+    ), call. = FALSE)
   }
   nn <- FNN::get.knn(xy, k = k)
   N  <- nrow(xy)

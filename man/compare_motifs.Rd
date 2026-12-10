@@ -2,59 +2,75 @@
 % Please edit documentation in R/compare.R
 \name{compare_motifs}
 \alias{compare_motifs}
-\title{Compare motif distributions across regions or samples}
+\title{Compare motif frequencies between two groups of samples}
 \usage{
-compare_motifs(
-  motifs_list,
-  group = NULL,
-  design = NULL,
-  method = c("wilcoxon", "negbin")
-)
+compare_motifs(results, group, n_perm = 10000L, seed = 1L, max_exact = 10000L)
 }
 \arguments{
-\item{motifs_list}{named list of \code{Motifs} objects, one per group (or
-per replicate if \code{group} is supplied).}
+\item{results}{list with one element per sample: the \code{\link[=motif_enrichment]{motif_enrichment()}}
+result of that sample, or any \code{data.frame} with columns \code{motif_id} and
+\code{observed} (the count of each class in the sample). All must come from
+the same motif size. Classes absent from a sample count as 0 there.}
 
-\item{group}{optional character vector of length \code{length(motifs_list)}
-giving the group label for each element. Defaults to
-\code{names(motifs_list)}.}
+\item{group}{vector with one group label per element of \code{results}; exactly
+two distinct labels. The first label to appear is the reference group.}
 
-\item{design}{reserved for v0.2 covariate adjustment; ignored in v0.1.}
+\item{n_perm}{number of random relabellings, used only when exact
+enumeration is not possible.}
 
-\item{method}{\code{"wilcoxon"} or \code{"negbin"}; both currently fall through
-to chi-square. Kept on the signature so call sites are stable.}
+\item{seed}{integer seed for the random relabellings. The caller's random
+number stream is left untouched.}
+
+\item{max_exact}{enumerate all relabellings when there are at most this
+many.}
 }
 \value{
-a \code{data.table} with one row per motif present in at least one
-group: \verb{motif_id, size, canonical_iso_class, color_tuple, count_<group_1>...count_<group_n>, total, chi2, df, p, p_adj_BH}.
+a \code{data.table}, one row per motif class seen in any sample:
+\code{motif_id}, \verb{mean_<group>} for the two groups (mean frequency), \code{diff}
+(second group minus first), \code{p} and \code{p_adj}, ordered by \code{p_adj}.
+\code{topology}, \code{size} and \code{color_tuple} are carried along when the inputs
+have them. Attributes: \code{groups}, \code{n_samples}, \code{n_relabellings} and
+\code{exact}.
 }
 \description{
-Pools per-group motif counts into a wide table and tests, for each
-motif, whether its count distribution across groups departs from the
-overall distribution of motif instances across groups (chi-square
-test for independence).
+Tests, for each motif class, whether its frequency differs between two
+groups of samples. The sample is the unit of replication: every sample
+contributes one frequency per class, and the p-value comes from permuting
+the group labels of the samples.
 }
-\details{
-If multiple \code{Motifs} objects are assigned to the same group via the
-\code{group} argument, their counts are summed within the group — useful
-for replicates. Motifs absent from a group contribute zero to that
-column.
+\section{Statistic}{
 
-v0.1 uses a chi-square statistic for any number of groups. The
-\code{method} argument is reserved for future per-replicate tests
-(\code{"wilcoxon"} rank-sum, \code{"negbin"} count regression); both currently
-fall through to chi-square with a warning. \code{design} is reserved for
-covariate adjustment in v0.2.
+Within a sample, the frequency of a class is its count divided by the total
+number of motif instances of that size in the sample, which removes
+differences in sample size and edge density. The statistic for a class is
+the difference between the two groups in the mean of that frequency. Its
+two-sided p-value is the fraction of relabellings of the samples (keeping
+the group sizes) whose absolute difference is at least the observed one.
+All relabellings are enumerated when there are at most \code{max_exact} of them,
+which gives an exact p-value; otherwise \code{n_perm} random relabellings are
+drawn and the "+1" rule is applied. p-values are adjusted across classes by
+Benjamini-Hochberg.
 }
+
+\section{Sample sizes}{
+
+Each group needs at least 3 samples; fewer is an error, because no valid
+test exists and pooling instances over samples is not one. Note what small
+groups can deliver: the smallest two-sided p-value attainable is
+\code{2 / choose(n, n1)}, which is 0.1 for 3 against 3 and 0.029 for 4 against
+4. Significance at 0.05 after adjustment across many classes needs more.
+}
+
 \examples{
-set.seed(1)
-coords <- cbind(x = runif(40), y = runif(40))
-types  <- sample(c("T","B"), 40, TRUE)
-sg <- build_spatial_graph(coords, types, "s1", method = "knn", k = 4L,
-                          region_id = sample(c("a","b"), 40, TRUE))
-sa <- subset_region(sg, region_id == "a")
-sb <- subset_region(sg, region_id == "b")
-ma <- find_motifs(sa, size = 3L)
-mb <- find_motifs(sb, size = 3L)
-compare_motifs(list(a = ma, b = mb))[1:3]
+# eight samples, the second four with twice as many T cells
+one_sample <- function(seed, p_t) {
+  set.seed(seed)
+  sg <- build_spatial_graph(cbind(x = runif(150), y = runif(150)),
+    cell_types = sample(c("T", "B"), 150, TRUE, prob = c(p_t, 1 - p_t)),
+    sample_id = "s", method = "knn", k = 4
+  )
+  motif_enrichment(sg, size = 2L, n_perm = 1L, backend = "r")
+}
+res <- c(lapply(1:4, one_sample, p_t = 0.3), lapply(5:8, one_sample, p_t = 0.6))
+compare_motifs(res, group = rep(c("ctrl", "treated"), each = 4))
 }
